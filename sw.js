@@ -1,4 +1,4 @@
-const CACHE = 'billflow-v2';
+const CACHE = 'billflow-v3';
 const ASSETS = [
   './',
   './index.html',

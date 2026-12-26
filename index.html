@@ -30,7 +30,13 @@ h1{font-size:22px;margin:0}.muted{color:var(--muted);font-size:12px}
 .section-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:2px}.section h2{font-size:16px;margin:0}
 .row{display:grid;grid-template-columns:auto 1fr auto;gap:9px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}.row:last-child{border-bottom:0}
 .check{width:25px;height:25px}.name{font-weight:700;font-size:15px}.sub{font-size:12px;color:var(--muted);margin-top:2px}.amount{font-weight:800;font-size:16px}
-.badge{font-size:10px;padding:2px 6px;border-radius:999px;border:1px solid var(--line);margin-left:5px}
+.badge{font-size:10px;padding:2px 6px;border-radius:999px;border:1px solid var(--line);margin-left:5px;background:transparent;color:var(--text);font-family:inherit;cursor:pointer}
+.badge.updated{background:#dcfce7;border-color:#86efac;color:#166534}
+.badge.pending{background:#fee2e2;border-color:#fca5a5;color:#991b1b;font-weight:700}
+@media(prefers-color-scheme:dark){.badge.updated{background:#14532d;border-color:#166534;color:#bbf7d0}.badge.pending{background:#7f1d1d;border-color:#991b1b;color:#fecaca}}
+.progress{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:10px 11px;margin-bottom:10px;font-size:13px}
+.progress .bar{height:8px;border-radius:999px;background:var(--line);margin-top:7px;overflow:hidden}
+.progress .fill{height:100%;background:#22c55e;border-radius:999px;transition:width .3s}
 .empty{padding:12px 0;color:var(--muted);font-size:13px}
 .fab{position:fixed;right:18px;bottom:20px;width:56px;height:56px;border-radius:50%;font-size:28px;border:0;background:var(--accent);color:var(--accentText);box-shadow:0 8px 20px rgba(0,0,0,.22)}
 .sheet{display:none;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:10px}.sheet.show{display:block}
@@ -100,6 +106,8 @@ input,select{width:100%;border:1px solid var(--line);background:var(--bg);color:
     <button class="btn primary" id="saveIncome">儲存</button>
   </div>
 </div>
+
+<div class="progress" id="updateProgress"></div>
 
 <section class="section unpaid">
   <div class="section-head">
@@ -188,6 +196,11 @@ input,select{width:100%;border:1px solid var(--line);background:var(--bg);color:
     每月自動保留
   </label>
 
+  <label>
+    <input id="billFixed" type="checkbox" style="width:auto">
+    固定金額（每月自動視為已更新）
+  </label>
+
   <div class="actions">
     <button class="btn" id="deleteBill" style="display:none">刪除</button>
     <button class="btn primary" id="saveBill">儲存</button>
@@ -250,12 +263,15 @@ function freshState(){
   },
   templates:defaultTemplates,
   months:{
-   [key(y,m)]:defaultTemplates.map(t=>({
-    ...t,
-    id:crypto.randomUUID(),
-    templateId:t.id,
-    paid:false
-   }))
+   [key(y,m)]:defaultTemplates.map(t=>{
+    const {amountUpdatedFor,amountUpdatedAt,...rest}=t;
+    return {
+     ...rest,
+     id:crypto.randomUUID(),
+     templateId:t.id,
+     paid:false
+    };
+   })
   }
  };
 
@@ -294,12 +310,15 @@ function ensureMonth(y,m){
      (t.current||1)>(t.totalPeriods||999)
     )
    )
-   .map(t=>({
-    ...t,
-    id:crypto.randomUUID(),
-    templateId:t.id,
-    paid:false
-   }));
+   .map(t=>{
+    const {amountUpdatedFor,amountUpdatedAt,...rest}=t;
+    return {
+     ...rest,
+     id:crypto.randomUUID(),
+     templateId:t.id,
+     paid:false
+    };
+   });
 
   if(state.incomeByMonth[k]==null)
    state.incomeByMonth[k]=0;
@@ -317,6 +336,39 @@ function month(){
   state.view.y,
   state.view.m
  );
+}
+
+
+/* 本月已更新標記 */
+function viewKey(){
+ return key(state.view.y,state.view.m);
+}
+
+function isUpdated(b){
+ return !!b.fixedAmount ||
+  b.amountUpdatedFor===viewKey();
+}
+
+function markUpdated(b){
+ b.amountUpdatedFor=viewKey();
+ b.amountUpdatedAt=new Date().toISOString();
+}
+
+function toggleUpdated(id){
+ const b=month().find(x=>x.id===id);
+ if(!b)return;
+ if(b.fixedAmount){
+  $('status').textContent='固定金額帳單每月自動視為已更新';
+  return;
+ }
+ if(isUpdated(b)){
+  delete b.amountUpdatedFor;
+  delete b.amountUpdatedAt;
+ }else{
+  markUpdated(b);
+ }
+ persist();
+ render();
 }
 
 
@@ -402,11 +454,10 @@ function row(b){
  ck.checked=b.paid;
 
  const info=
-  document.createElement('button');
+  document.createElement('div');
 
- info.className='btn';
  info.style=
-  'border:0;background:transparent;padding:0;text-align:left';
+  'text-align:left;cursor:pointer';
 
  const inst=
   b.type==='分期'
@@ -416,6 +467,22 @@ function row(b){
  info.innerHTML=
   `<div class="name">${b.name}<span class="badge">${statementStatus(b)}</span></div>
    <div class="sub">${state.view.m}/${b.day}${inst}${b.note?` · ${b.note}`:''}</div>`;
+
+ const upd=document.createElement('button');
+ upd.type='button';
+ const done=isUpdated(b);
+ upd.className='badge '+(done?'updated':'pending');
+ upd.textContent=b.fixedAmount
+  ? '固定金額 · 已更新'
+  : done
+   ? '已更新'+(b.amountUpdatedAt?` ${new Date(b.amountUpdatedAt).getMonth()+1}/${new Date(b.amountUpdatedAt).getDate()}`:'')
+   : '尚未更新';
+ upd.title=done?'點一下取消已更新標記':'點一下標記為本月已更新';
+ upd.addEventListener('click',e=>{
+  e.stopPropagation();
+  toggleUpdated(b.id);
+ });
+ info.appendChild(upd);
 
  const amt=
   document.createElement('button');
@@ -606,6 +673,14 @@ function render(){
  $('paidCount').textContent=
   `（${paid.length} 筆）`;
 
+ const updCount=bills.filter(isUpdated).length;
+ $('updateProgress').innerHTML=
+  `本月 ${bills.length} 筆，已更新 ${updCount} 筆`+
+  (bills.length&&updCount<bills.length
+   ? `，還有 ${bills.length-updCount} 筆尚未更新`
+   : bills.length?'，全部更新完成 ✓':'')+
+  `<div class="bar"><div class="fill" style="width:${bills.length?Math.round(updCount/bills.length*100):0}%"></div></div>`;
+
  $('incomeText').textContent=
   money(income);
 
@@ -680,6 +755,9 @@ function openEditor(id=null){
   b
    ? b.recurring!==false
    : true;
+
+ $('billFixed').checked=
+  !!b?.fixedAmount;
 
  $('deleteBill').style.display=
   b
@@ -786,7 +864,10 @@ $('saveBill')
       .trim(),
 
     recurring:
-     $('billRecurring').checked
+     $('billRecurring').checked,
+
+    fixedAmount:
+     $('billFixed').checked
 
    };
 
@@ -817,6 +898,7 @@ $('saveBill')
      data
     );
 
+    markUpdated(b);
 
     if(b.templateId){
 
@@ -851,6 +933,8 @@ $('saveBill')
      paid:false,
      ...data
     };
+
+    markUpdated(b);
 
     month().push(b);
 
