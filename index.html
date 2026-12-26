@@ -1220,6 +1220,71 @@ $('importBackup')
  );
 
 
+/* 自動匯入：#import=<base64url JSON>
+   格式：{"month":"2027-01","items":[{"name":"中信","amount":1234,"dueDay":15}]}
+   也接受陣列，或每筆自帶 month。只填名稱與現有帳單相符者。 */
+function applyImportFromHash(){
+ const m=location.hash.match(/[#&]import=([A-Za-z0-9\-_]+)/);
+ if(!m)return;
+ // 先清除參數，避免重新整理重複匯入
+ history.replaceState(null,'',location.pathname+location.search);
+ let payload;
+ try{
+  const b64=m[1].replace(/-/g,'+').replace(/_/g,'/');
+  const bin=atob(b64+'='.repeat((4-b64.length%4)%4));
+  const bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));
+  payload=JSON.parse(new TextDecoder().decode(bytes));
+ }catch{
+  $('status').textContent='匯入連結格式不正確，未變更任何帳單';
+  return;
+ }
+ const items=Array.isArray(payload)?payload:(payload.items||[]);
+ const defaultMonth=Array.isArray(payload)?null:payload.month;
+ if(!Array.isArray(items)||!items.length||items.length>50){
+  $('status').textContent='匯入連結沒有可匯入的項目';
+  return;
+ }
+ let applied=0;
+ const skipped=[];
+ const monthsTouched=new Set();
+ for(const item of items){
+  const name=String(item?.name||'').trim();
+  const amount=Number(item?.amount);
+  const mk=String(item?.month||defaultMonth||'');
+  const mm=mk.match(/^(\d{4})-(\d{1,2})$/);
+  if(!name||!mm||!Number.isFinite(amount)||amount<=0||amount>1000000){
+   skipped.push(name||'(未命名)');
+   continue;
+  }
+  const y=Number(mm[1]),mo=Number(mm[2]);
+  if(mo<1||mo>12){skipped.push(name);continue;}
+  const bills=ensureMonth(y,mo);
+  const bill=bills.find(b=>String(b.name).trim()===name);
+  if(!bill){skipped.push(name);continue;}
+  bill.amount=Math.round(amount);
+  const dueDay=Number(item.dueDay);
+  if(Number.isInteger(dueDay)&&dueDay>=1&&dueDay<=31)
+   bill.day=dueDay;
+  bill.amountUpdatedFor=key(y,mo);
+  bill.amountUpdatedAt=new Date().toISOString();
+  applied++;
+  monthsTouched.add(key(y,mo));
+ }
+ if(applied){
+  // 切到匯入的月份，開頁即看到成果
+  const first=[...monthsTouched].sort()[0];
+  const [fy,fm]=first.split('-').map(Number);
+  state.view={y:fy,m:fm};
+  ensureMonth(fy,fm);
+ }
+ persist();
+ render();
+ $('status').textContent=
+  `自動匯入完成：已填入 ${applied} 筆並標記已更新`+
+  (skipped.length?`；略過 ${skipped.length} 筆（${skipped.join('、')}）`:'');
+}
+
+applyImportFromHash();
 render();
 
 
