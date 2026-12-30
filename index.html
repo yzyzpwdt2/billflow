@@ -308,7 +308,36 @@ const key=(y,m)=>
 
 const now=new Date();
 
-const defaultTemplates=[];
+/* 預設帳單範本：只有名稱與繳款日，金額為 0。
+   新瀏覽器（localStorage 為空）第一次開啟就有這 8 筆，
+   匯入連結才找得到同名帳單可填，不會空白或被略過。 */
+function makeDefaultTemplates(){
+ return [
+  ['台新',2],
+  ['富邦',5],
+  ['機車',10],
+  ['安泰',10],
+  ['老婆',10],
+  ['玉山',12],
+  ['中信',15],
+  ['星展',27]
+ ].map(([name,day],i)=>({
+  id:'t-default-'+(i+1),
+  name,
+  amount:0,
+  day,
+  type:'信用卡',
+  statementMonth:'prev',
+  statementDay:null,
+  current:1,
+  totalPeriods:1,
+  note:'',
+  recurring:true,
+  fixedAmount:false
+ }));
+}
+
+const defaultTemplates=makeDefaultTemplates();
 
 function freshState(){
 
@@ -321,9 +350,9 @@ function freshState(){
   incomeByMonth:{
    [key(y,m)]:0
   },
-  templates:defaultTemplates,
+  templates:makeDefaultTemplates(),
   months:{
-   [key(y,m)]:defaultTemplates.map(t=>{
+   [key(y,m)]:makeDefaultTemplates().map(t=>{
     const {amountUpdatedFor,amountUpdatedAt,...rest}=t;
     return {
      ...rest,
@@ -355,6 +384,36 @@ function persist(){
   JSON.stringify(state)
  );
 }
+
+/* 既有 state 若 templates 為空（例如舊版在新瀏覽器留下的空白資料），
+   補上預設範本，並把空白的月份填上預設帳單。
+   已有 templates 或已有帳單的月份完全不動，不會覆蓋既有資料。 */
+function ensureDefaultTemplates(){
+ if(!Array.isArray(state.templates))
+  state.templates=[];
+ if(state.templates.length)
+  return;
+ state.templates=makeDefaultTemplates();
+ if(state.months && typeof state.months==='object'){
+  for(const k of Object.keys(state.months)){
+   if(Array.isArray(state.months[k]) && !state.months[k].length){
+    state.months[k]=state.templates.map(t=>{
+     const {amountUpdatedFor,amountUpdatedAt,...rest}=t;
+     return {
+      ...rest,
+      id:crypto.randomUUID(),
+      templateId:t.id,
+      paid:false
+     };
+    });
+   }
+  }
+ }
+ persist();
+}
+
+ensureDefaultTemplates();
+persist();
 
 function ensureMonth(y,m){
 
@@ -1282,7 +1341,9 @@ $('importBackup')
 
 /* 自動匯入：#import=<base64url JSON>
    格式：{"month":"2027-01","items":[{"name":"中信","amount":1234,"dueDay":15}]}
-   也接受陣列，或每筆自帶 month。只填名稱與現有帳單相符者。 */
+   也接受陣列，或每筆自帶 month。
+   找不到同名帳單時自動建立（同時補 template），
+   這樣在任何瀏覽器點匯入連結都不會空白或被略過。 */
 function applyImportFromHash(){
  const m=location.hash.match(/[#&]import=([A-Za-z0-9\-_]+)/);
  if(!m)return;
@@ -1305,6 +1366,7 @@ function applyImportFromHash(){
   return;
  }
  let applied=0;
+ let created=0;
  const skipped=[];
  const monthsTouched=new Set();
  for(const item of items){
@@ -1319,11 +1381,48 @@ function applyImportFromHash(){
   const y=Number(mm[1]),mo=Number(mm[2]);
   if(mo<1||mo>12){skipped.push(name);continue;}
   const bills=ensureMonth(y,mo);
-  const bill=bills.find(b=>String(b.name).trim()===name);
-  if(!bill){skipped.push(name);continue;}
-  bill.amount=Math.round(amount);
+  let bill=bills.find(b=>String(b.name).trim()===name);
   const dueDay=Number(item.dueDay);
-  if(Number.isInteger(dueDay)&&dueDay>=1&&dueDay<=31)
+  const validDueDay=
+   Number.isInteger(dueDay)&&dueDay>=1&&dueDay<=31;
+  if(!bill){
+   /* 找不到同名帳單：自動建立，不略過。
+      template 也沒有就一併補上，之後每月都會自動帶出。 */
+   if(!Array.isArray(state.templates))
+    state.templates=[];
+   let template=
+    state.templates.find(
+     t=>String(t.name).trim()===name
+    );
+   if(!template){
+    template={
+     id:'t'+Date.now()+'-'+created,
+     name,
+     amount:0,
+     day:validDueDay?dueDay:1,
+     type:'信用卡',
+     statementMonth:'prev',
+     statementDay:null,
+     current:1,
+     totalPeriods:1,
+     note:'',
+     recurring:true,
+     fixedAmount:false
+    };
+    state.templates.push(template);
+   }
+   const {amountUpdatedFor,amountUpdatedAt,...rest}=template;
+   bill={
+    ...rest,
+    id:crypto.randomUUID(),
+    templateId:template.id,
+    paid:false
+   };
+   bills.push(bill);
+   created++;
+  }
+  bill.amount=Math.round(amount);
+  if(validDueDay)
    bill.day=dueDay;
   bill.amountUpdatedFor=key(y,mo);
   bill.amountUpdatedAt=new Date().toISOString();
@@ -1341,6 +1440,7 @@ function applyImportFromHash(){
  render();
  $('status').textContent=
   `自動匯入完成：已填入 ${applied} 筆並標記已更新`+
+  (created?`（其中 ${created} 筆為新建帳單）`:'')+
   (skipped.length?`；略過 ${skipped.length} 筆（${skipped.join('、')}）`:'');
 }
 
